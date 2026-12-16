@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const { StringDecoder } = require('node:string_decoder');
 const ServerProtocol = require('./protocol.js');
 const PKG_VERSION = require('../package.json').version;
@@ -377,7 +379,8 @@ class McpStdioServer {
       }
 
       try {
-        const result = await this.bridge.call(toolName, toolArgs);
+        const resolvedArgs = await this._resolveToolArgs(toolName, toolArgs);
+        const result = await this.bridge.call(toolName, resolvedArgs);
         this._writeMessage({
           jsonrpc: '2.0',
           id,
@@ -415,6 +418,68 @@ class McpStdioServer {
         error: { code: -32601, message: `Method not found: ${method}` }
       });
     }
+  }
+
+  async _resolveToolArgs(toolName, toolArgs) {
+    if (toolName !== 'add_text_source' || !toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
+      return toolArgs;
+    }
+    if (toolArgs.filePath === undefined || toolArgs.filePath === null) {
+      return toolArgs;
+    }
+
+    const validationErr = ServerProtocol.validateToolParams(toolName, toolArgs);
+    if (validationErr) {
+      const err = new Error(validationErr.message);
+      err.code = validationErr.code;
+      throw err;
+    }
+
+    const resolvedPath = path.resolve(toolArgs.filePath);
+    let stat;
+    try {
+      stat = await fs.stat(resolvedPath);
+    } catch (e) {
+      const err = new Error(`Cannot access filePath: ${e?.message || e}`);
+      err.code = 'INVALID_PARAMS';
+      throw err;
+    }
+    if (!stat.isFile()) {
+      const err = new Error('filePath must point to a regular file');
+      err.code = 'INVALID_PARAMS';
+      throw err;
+    }
+    if (stat.size > ServerProtocol.MAX_TEXT_SOURCE_BYTES) {
+      const err = new Error(`file exceeds maximum allowed size of ${ServerProtocol.MAX_TEXT_SOURCE_BYTES} bytes`);
+      err.code = 'PAYLOAD_TOO_LARGE';
+      throw err;
+    }
+
+    const text = await fs.readFile(resolvedPath, 'utf8');
+    if (text.length === 0) {
+      const err = new Error('file must not be empty');
+      err.code = 'INVALID_PARAMS';
+      throw err;
+    }
+    if (Buffer.byteLength(text, 'utf8') > ServerProtocol.MAX_TEXT_SOURCE_BYTES) {
+      const err = new Error(`file exceeds maximum allowed size of ${ServerProtocol.MAX_TEXT_SOURCE_BYTES} bytes`);
+      err.code = 'PAYLOAD_TOO_LARGE';
+      throw err;
+    }
+
+    const title =
+      typeof toolArgs.title === 'string' && toolArgs.title.trim().length > 0
+        ? toolArgs.title
+        : path.basename(resolvedPath);
+    const resolved = {
+      notebookId: toolArgs.notebookId,
+      title,
+      text
+    };
+    if (toolArgs.requestId !== undefined) {
+      resolved.requestId = toolArgs.requestId;
+    }
+    return resolved;
   }
 }
 

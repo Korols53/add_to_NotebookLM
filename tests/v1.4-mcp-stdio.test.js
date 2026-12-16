@@ -1,5 +1,8 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const { PassThrough } = require('node:stream');
 
 const McpStdioServer = require('../mcp-server/lib/mcp-stdio.js');
@@ -211,6 +214,92 @@ describe('v1.4 MCP stdio JSON-RPC server', () => {
       assert.ok(hasJsonRpcError || hasMcpErrorResult, 'Unknown tool must return JSON-RPC error or isError: true');
     } finally {
       await harness.close();
+    }
+  });
+
+  it('tools/call add_text_source reads local filePath and defaults title to basename', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nlm-mcp-file-'));
+    const mdPath = path.join(tmpDir, 'sample-note.md');
+    await fs.writeFile(mdPath, '# Sample\n\nBody from file.', 'utf8');
+
+    const calls = [];
+    const harness = createHarness({
+      call: async (method, params) => {
+        calls.push({ method, params });
+        return { sourceId: 'src-file-1', title: params.title };
+      }
+    });
+
+    try {
+      const res = await harness.sendRequest(
+        'tools/call',
+        {
+          name: 'add_text_source',
+          arguments: { notebookId: 'nb-1', filePath: mdPath, requestId: 'req-1' }
+        },
+        7
+      );
+
+      assert.equal(res.result?.isError, undefined);
+      assert.deepEqual(calls, [
+        {
+          method: 'add_text_source',
+          params: {
+            notebookId: 'nb-1',
+            title: 'sample-note.md',
+            text: '# Sample\n\nBody from file.',
+            requestId: 'req-1'
+          }
+        }
+      ]);
+    } finally {
+      await harness.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tools/call add_text_source rejects both text and filePath, missing files, and >2MB files', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nlm-mcp-file-err-'));
+    const bigPath = path.join(tmpDir, 'too-big.txt');
+    await fs.writeFile(bigPath, Buffer.alloc(2000001, 'a'));
+
+    const harness = createHarness({ call: async () => ({}) });
+    try {
+      const bothRes = await harness.sendRequest(
+        'tools/call',
+        {
+          name: 'add_text_source',
+          arguments: { notebookId: 'nb-1', title: 'T', text: 'abc', filePath: bigPath }
+        },
+        8
+      );
+      assert.equal(bothRes.result?.isError, true);
+      assert.ok(bothRes.result.content[0].text.includes('INVALID_PARAMS'));
+
+      const bigRes = await harness.sendRequest(
+        'tools/call',
+        {
+          name: 'add_text_source',
+          arguments: { notebookId: 'nb-1', filePath: bigPath }
+        },
+        9
+      );
+      assert.equal(bigRes.result?.isError, true);
+      assert.ok(bigRes.result.content[0].text.includes('PAYLOAD_TOO_LARGE'));
+
+      const missingRes = await harness.sendRequest(
+        'tools/call',
+        {
+          name: 'add_text_source',
+          arguments: { notebookId: 'nb-1', filePath: path.join(tmpDir, 'missing.md') }
+        },
+        10
+      );
+      assert.equal(missingRes.result?.isError, true);
+      assert.ok(missingRes.result.content[0].text.includes('INVALID_PARAMS'));
+    } finally {
+      await harness.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

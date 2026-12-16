@@ -213,7 +213,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'add_text_source',
     description:
-      'Add plain text or Markdown content as a text source to a notebook (max 2 MB UTF-8).',
+      'Add plain text or Markdown content as a text source to a notebook (max 2 MB UTF-8), either inline via text or from a local file via filePath.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -223,18 +223,22 @@ const TOOL_DEFINITIONS = [
         },
         title: {
           type: 'string',
-          description: 'Title for the text source'
+          description: 'Title for the text source (defaults to file basename when filePath is used)'
         },
         text: {
           type: 'string',
-          description: 'Text or Markdown body (up to 2 MB UTF-8)'
+          description: 'Text or Markdown body (up to 2 MB UTF-8); required unless filePath is provided'
+        },
+        filePath: {
+          type: 'string',
+          description: 'Optional local path to a UTF-8 text or Markdown file (up to 2 MB) to read instead of inline text'
         },
         requestId: {
           type: 'string',
           description: 'Optional idempotency key to prevent duplicate imports on retry'
         }
       },
-      required: ['notebookId', 'title', 'text'],
+      required: ['notebookId'],
       additionalProperties: false
     }
   },
@@ -391,6 +395,8 @@ function validateToolParams(method, params) {
     }
 
     case 'add_text_source': {
+      const hasText = p.text !== undefined && p.text !== null;
+      const hasFilePath = p.filePath !== undefined && p.filePath !== null;
       if (typeof p.text === 'string' && Buffer.byteLength(p.text, 'utf8') > MAX_TEXT_SOURCE_BYTES) {
         return {
           code: 'PAYLOAD_TOO_LARGE',
@@ -399,6 +405,21 @@ function validateToolParams(method, params) {
       }
       if (!isNonEmptyString(p.notebookId)) {
         return { code: 'INVALID_PARAMS', message: 'notebookId must be a non-empty string' };
+      }
+      if (hasText && hasFilePath) {
+        return {
+          code: 'INVALID_PARAMS',
+          message: 'Provide either text or filePath, not both'
+        };
+      }
+      if (hasFilePath) {
+        if (!isNonEmptyString(p.filePath)) {
+          return { code: 'INVALID_PARAMS', message: 'filePath must be a non-empty string' };
+        }
+        if (p.title !== undefined && p.title !== null && !isNonEmptyString(p.title)) {
+          return { code: 'INVALID_PARAMS', message: 'title must be a non-empty string when provided' };
+        }
+        return null;
       }
       if (!isNonEmptyString(p.title)) {
         return { code: 'INVALID_PARAMS', message: 'title must be a non-empty string' };
